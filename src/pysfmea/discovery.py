@@ -1843,11 +1843,13 @@ def evaluate_candidates(
     missing_calls = expected_calls - actual_calls
     unexpected_calls = actual_calls - expected_calls
     by_resolution: dict[str, dict[str, int | float | None]] = {}
-    for resolution in sorted({value[4] for value in expected_calls | actual_calls}):
-        expected_count = sum(value[4] == resolution for value in expected_calls)
-        actual_count = sum(value[4] == resolution for value in actual_calls)
-        matched_resolution = sum(value[4] == resolution for value in matched_calls)
-        by_resolution[resolution] = {
+    for resolution_kind in sorted(
+        {str(value[4]) for value in expected_calls | actual_calls}
+    ):
+        expected_count = sum(value[4] == resolution_kind for value in expected_calls)
+        actual_count = sum(value[4] == resolution_kind for value in actual_calls)
+        matched_resolution = sum(value[4] == resolution_kind for value in matched_calls)
+        by_resolution[resolution_kind] = {
             "expected": expected_count,
             "actual": actual_count,
             "matched": matched_resolution,
