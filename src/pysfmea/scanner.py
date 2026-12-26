@@ -6328,8 +6328,8 @@ def _contract_inventory(
                     }
                 )
                 if name in {"Query", "Mutation", "Subscription"}:
-                    for field in fields:
-                        operation = f"{name.upper()} {field}"
+                    for field_name in fields:
+                        operation = f"{name.upper()} {field_name}"
                         retain(operations, operation)
                         operation_contracts.append(
                             {
@@ -6337,7 +6337,7 @@ def _contract_inventory(
                                     "CONTRACT-OP", relative.as_posix(), operation
                                 ),
                                 "operation": operation,
-                                "operation_id": field,
+                                "operation_id": field_name,
                                 "request": {},
                                 "responses": [{"status": "graphql_result"}],
                                 "security_declared": False,
