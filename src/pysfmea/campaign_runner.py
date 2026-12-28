@@ -19,7 +19,11 @@ from .governed_artifact import load_json, publish_json, seal
 from .industry_benchmarks import verify_benchmark_execution
 from .json_ingestion import load_bounded_file_snapshot
 from .model import utc_now
-from .sandbox_policy import resolve_sandbox_engine, sandbox_command
+from .sandbox_policy import (
+    resolve_sandbox_engine,
+    sandbox_command,
+    validate_sandbox_image,
+)
 
 MAX_SNAPSHOT_FILES = 1_000_000
 MAX_SNAPSHOT_BYTES = 20_000_000_000
@@ -101,6 +105,16 @@ def _governance_complete(authority: Any, roles: tuple[str, ...]) -> bool:
     )
 
 
+def _is_pinned_sandbox_image(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        validate_sandbox_image(value, require_digest=True)
+    except ValueError:
+        return False
+    return True
+
+
 def _run_container(
     *,
     source: Path,
@@ -113,6 +127,9 @@ def _run_container(
     engine: str,
     label: str,
 ) -> tuple[int, str, str, str, str, str]:
+    if not isinstance(label, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", label):
+        raise ValueError("campaign container label must be alphanumeric")
+    image = validate_sandbox_image(image, require_digest=True)
     engine_path = resolve_sandbox_engine(engine)
     container_name = f"pysfmea-{label}-{uuid.uuid4().hex[:12]}"
     argv = sandbox_command(
@@ -126,6 +143,18 @@ def _run_container(
         memory_mb=memory_mb,
         pids_limit=256,
     )
+    image_inspect = subprocess.run(
+        [engine_path, "image", "inspect", "--format", "{{.Id}}", "--", image],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if image_inspect.returncode != 0 or not image_inspect.stdout.strip():
+        raise ValueError(
+            "approved sandbox image is not available locally; "
+            "PySFMEA will not pull images during execution"
+        )
     started = utc_now()
     try:
         process = subprocess.run(
@@ -146,7 +175,7 @@ def _run_container(
         )
     except subprocess.TimeoutExpired as exc:
         subprocess.run(
-            [engine_path, "rm", "-f", container_name],
+            [engine_path, "rm", "-f", "--", container_name],
             check=False,
             capture_output=True,
             timeout=30,
@@ -303,7 +332,7 @@ def run_benchmark_campaign(
         )
     execution = receipt["execution"]
     if not (
-        re.fullmatch(r"[^\s]+@sha256:[0-9a-f]{64}", execution["image"])
+        _is_pinned_sandbox_image(execution["image"])
         and execution["command"]
         and 1 <= execution["timeout_seconds"] <= 86_400
         and 0.1 <= execution["cpu_limit"] <= 8
@@ -573,7 +602,7 @@ def run_fuzz_campaign(
     configuration = campaign["engine"]
     isolation = campaign["isolation"]
     if not (
-        re.fullmatch(r"[^\s]+@sha256:[0-9a-f]{64}", configuration["image"])
+        _is_pinned_sandbox_image(configuration["image"])
         and configuration["command"]
         and 1 <= isolation["timeout_seconds"] <= 86_400
         and 0.1 <= isolation["cpu_limit"] <= 8

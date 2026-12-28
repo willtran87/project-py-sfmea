@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import base64
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -1190,6 +1192,62 @@ class HtmlReportTests(unittest.TestCase):
         javascript.write_text(script, encoding="utf-8")
         result = subprocess.run(
             [node, "--check", str(javascript)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_report_csp_hashes_viewer_script_and_sanitizes_external_links(self) -> None:
+        output = export_html_report(self.analysis, self.root / "secure-report.html")
+        document = output.read_text(encoding="utf-8")
+
+        self.assertNotIn("script-src 'unsafe-inline'", document)
+        self.assertNotRegex(document, r"\s+on[a-z]+\s*=\s*['\"]")
+        viewer_match = re.search(r"<script>(.*?)</script>", document, re.DOTALL)
+        self.assertIsNotNone(viewer_match)
+        assert viewer_match is not None
+        expected_hash = base64.b64encode(
+            hashlib.sha256(viewer_match.group(1).encode("utf-8")).digest()
+        ).decode("ascii")
+        self.assertIn(f"script-src 'sha256-{expected_hash}'", document)
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node.js is unavailable")
+        safe_href_match = re.search(
+            r"function safeHref\(raw\)\{[^\n]+\}", viewer_match.group(1)
+        )
+        self.assertIsNotNone(safe_href_match)
+        assert safe_href_match is not None
+        harness = (
+            safe_href_match.group(0)
+            + """
+const assert = require('assert');
+assert.strictEqual(safeHref('https://example.com/spec'), 'https://example.com/spec');
+assert.strictEqual(safeHref('http://example.com/spec'), 'http://example.com/spec');
+assert.strictEqual(safeHref('#'), '#');
+assert.strictEqual(safeHref('#anchor'), '#anchor');
+assert.strictEqual(safeHref('docs/spec.html'), 'docs/spec.html');
+assert.strictEqual(safeHref('./spec.html'), './spec.html');
+assert.strictEqual(safeHref('/spec.html'), '/spec.html');
+for (const bad of [
+  'javascript:alert(1)',
+  'JAVASCRIPT:alert(1)',
+  'java\\tscript:alert(1)',
+  'data:text/html,<svg/onload=alert(1)>',
+  'vbscript:msgbox(1)',
+  '//evil.example/payload',
+  '/\\\\evil.example/payload',
+  'file:///etc/passwd',
+  'http:evil.example',
+]) {
+  assert.strictEqual(safeHref(bad), '', 'expected rejection for ' + JSON.stringify(bad));
+}
+"""
+        )
+        result = subprocess.run(
+            [node, "-e", harness],
             capture_output=True,
             text=True,
             check=False,
