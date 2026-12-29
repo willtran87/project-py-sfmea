@@ -64,8 +64,22 @@ def test_openssf_scorecard_is_pinned_least_privilege_and_publishes_sarif() -> No
     )
 
     assert "permissions: read-all" in workflow
-    assert "security-events: write" in workflow
-    assert "id-token: write" in workflow
+    analysis_job = workflow[workflow.index("  analysis:") :]
+    job_permissions = analysis_job[
+        analysis_job.index("    permissions:") : analysis_job.index("    steps:")
+    ]
+    for scope in (
+        "actions: read",
+        "checks: read",
+        "contents: read",
+        "issues: read",
+        "pull-requests: read",
+        "statuses: read",
+        "security-events: write",
+        "id-token: write",
+    ):
+        assert scope in job_permissions
+    assert "timeout-minutes:" in analysis_job
     assert f"ossf/scorecard-action@{SCORECARD_ACTION_SHA}" in workflow
     assert "publish_results: true" in workflow
     assert "persist-credentials: false" in workflow

@@ -22,7 +22,7 @@ from .assurance import assurance_summary, ensure_assurance_register
 from .json_ingestion import load_bounded_json_file
 from .model import stable_id, utc_now
 from .sandbox_policy import resolve_sandbox_engine as _resolve_engine
-from .sandbox_policy import sandbox_command
+from .sandbox_policy import sandbox_command, validate_sandbox_image
 
 EXECUTION_SCHEMA_VERSION = "1.0"
 EVIDENCE_REVIEW_DECISIONS = {
@@ -318,9 +318,10 @@ def prepare_sandbox_execution(
         raise ValueError(
             "repository is dirty; commit and rescan or use --allow-dirty with an explicit weaker-freshness record"
         )
+    image = validate_sandbox_image(image)
     engine_path = _resolve_engine(engine)
     image_inspect = subprocess.run(
-        [engine_path, "image", "inspect", "--format", "{{.Id}}", image],
+        [engine_path, "image", "inspect", "--format", "{{.Id}}", "--", image],
         check=False,
         capture_output=True,
         text=True,
@@ -591,6 +592,7 @@ def run_sandbox_execution(
                 str(contract["sandbox"]["engine_path"]),
                 "rm",
                 "--force",
+                "--",
                 str(contract["sandbox"]["container_name"]),
             ],
             check=False,

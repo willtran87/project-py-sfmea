@@ -14,7 +14,14 @@ jobs:
   analysis:
     name: Supply-chain security posture
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
+      actions: read
+      checks: read
+      contents: read
+      issues: read
+      pull-requests: read
+      statuses: read
       security-events: write
       id-token: write
     steps:

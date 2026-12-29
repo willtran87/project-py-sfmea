@@ -185,6 +185,96 @@ class ServerTests(unittest.TestCase):
         self.assertIn("if(state.suggestionSaving)return", REVIEW_HTML)
         self.assertIn('id="assuranceSaveState" role="status"', REVIEW_HTML)
         self.assertIn("finally{setFindingSaving(false);}", REVIEW_HTML)
+        self.assertNotRegex(REVIEW_HTML, r"\s+on[a-z]+\s*=\s*['\"]")
+        self.assertIn('data-suggestion-id="${esc(x.id)}"', REVIEW_HTML)
+        self.assertIn('data-assurance-index="${index}"', REVIEW_HTML)
+
+    def test_reviewer_csp_uses_per_response_nonce_and_sanitizes_hrefs(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "service.py").write_text(
+                "def authorize(user):\n    return bool(user)\n", encoding="utf-8"
+            )
+            path = root / "analysis.json"
+            save_analysis(path, scan_repository(root))
+            state = _ReviewState(path)
+            server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(state))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+            try:
+                nonces: list[str] = []
+                for _ in range(2):
+                    with urllib.request.urlopen(base + "/") as response:
+                        csp = response.headers["Content-Security-Policy"]
+                        body = response.read().decode("utf-8")
+                    self.assertNotIn("script-src 'unsafe-inline'", csp)
+                    match = re.search(r"script-src 'nonce-([^']+)'", csp)
+                    self.assertIsNotNone(match, csp)
+                    assert match is not None
+                    nonce = match.group(1)
+                    nonces.append(nonce)
+                    self.assertIn(f'<script nonce="{nonce}">', body)
+                    self.assertNotRegex(body, r"\s+on[a-z]+\s*=\s*['\"]")
+                self.assertNotEqual(nonces[0], nonces[1])
+
+                with urllib.request.urlopen(base + "/api/analysis") as response:
+                    api_csp = response.headers["Content-Security-Policy"]
+                self.assertIn("script-src 'none'", api_csp)
+                self.assertNotIn("script-src 'unsafe-inline'", api_csp)
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("node is not installed")
+        scripts = re.findall(r"<script>(.*?)</script>", REVIEW_HTML, flags=re.DOTALL)
+        self.assertEqual(len(scripts), 1)
+        harness = (
+            "\n".join(
+                line
+                for line in scripts[0].splitlines()
+                if line.startswith(
+                    ("const esc=", "const safeHref=", "const renderLink=")
+                )
+            )
+            + """
+const assert = require('assert');
+assert.strictEqual(safeHref('https://example.com/docs?a=1#b'), 'https://example.com/docs?a=1#b');
+assert.strictEqual(safeHref('http://example.com/guide'), 'http://example.com/guide');
+assert.strictEqual(safeHref('#section-1'), '#section-1');
+assert.strictEqual(safeHref('/docs/guide.html'), '/docs/guide.html');
+assert.strictEqual(safeHref('./guide.html'), './guide.html');
+assert.strictEqual(safeHref('docs/guide.html'), 'docs/guide.html');
+for (const bad of [
+  'javascript:alert(1)',
+  'JaVaScRiPt:alert(1)',
+  '  javascript:alert(1)',
+  'java\\tscript:alert(1)',
+  'java\\nscript:alert(1)',
+  'data:text/html,<script>alert(1)</script>',
+  'vbscript:msgbox(1)',
+  '//evil.example/phish',
+  '/\\\\evil.example/phish',
+  'file:///etc/passwd',
+  'http:evil.example',
+  '',
+]) {
+  assert.strictEqual(safeHref(bad), '', 'expected rejection for ' + JSON.stringify(bad));
+  assert.ok(!renderLink('Title', bad).includes('href='), 'expected no href for ' + JSON.stringify(bad));
+}
+assert.ok(renderLink('Docs', 'https://example.com/docs').includes('href="https://example.com/docs"'));
+"""
+        )
+        result = subprocess.run(
+            [node, "-e", harness],
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_review_server_refuses_a_non_loopback_bind(self) -> None:
         with self.assertRaisesRegex(ValueError, "local-only"):
