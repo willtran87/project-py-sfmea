@@ -16,7 +16,7 @@ permissions:
 
 concurrency:
   group: clusterfuzzlite-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   fuzz:
@@ -29,6 +29,8 @@ jobs:
     steps:
       - name: Check out the exact repository revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Build Python fuzzers
         id: build
@@ -37,7 +39,7 @@ jobs:
           language: python
           sanitizer: address
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          storage-repo: ${{ secrets.CFL_STORAGE_REPO }}
+          storage-repo: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.CFL_STORAGE_REPO || '' }}
           storage-repo-branch: main
           storage-repo-branch-coverage: gh-pages
 
@@ -53,6 +55,13 @@ jobs:
           output-sarif: true
           minimize-crashes: true
           parallel-fuzzing: true
-          storage-repo: ${{ secrets.CFL_STORAGE_REPO }}
+          storage-repo: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.CFL_STORAGE_REPO || '' }}
           storage-repo-branch: main
           storage-repo-branch-coverage: gh-pages
+
+      - name: Upload SARIF report
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && hashFiles('cifuzz-sarif/results.sarif') != ''
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: cifuzz-sarif/results.sarif
+          checkout_path: cifuzz-sarif
