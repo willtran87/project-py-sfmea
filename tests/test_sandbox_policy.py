@@ -7,6 +7,7 @@ from unittest import mock
 
 import pysfmea.campaign_runner as campaign_runner
 from pysfmea.sandbox_policy import (
+    _sandbox_user,
     resolve_sandbox_engine,
     sandbox_command,
     validate_sandbox_image,
@@ -39,9 +40,31 @@ class SandboxPolicyTests(unittest.TestCase):
             "pids_limit": 128,
         }
         for field, value, message in (
-            ("engine_path", "", "engine_path"),
-            ("engine_path", "-docker", "engine_path"),
-            ("engine_path", "/usr/bin/docker\n", "engine_path"),
+            (
+                "engine_path",
+                "",
+                r"^sandbox engine_path must be a non-empty executable path not starting with '-'$",
+            ),
+            (
+                "engine_path",
+                "   ",
+                r"^sandbox engine_path must be a non-empty executable path not starting with '-'$",
+            ),
+            (
+                "engine_path",
+                123,
+                r"^sandbox engine_path must be a non-empty executable path not starting with '-'$",
+            ),
+            (
+                "engine_path",
+                "-docker",
+                r"^sandbox engine_path must be a non-empty executable path not starting with '-'$",
+            ),
+            (
+                "engine_path",
+                "/usr/bin/docker\n",
+                r"^sandbox engine_path must be a non-empty executable path not starting with '-'$",
+            ),
             ("container_name", "", "container_name"),
             ("container_name", "--privileged", "container_name"),
             ("container_name", "bad name", "container_name"),
@@ -51,25 +74,84 @@ class SandboxPolicyTests(unittest.TestCase):
             ("image", "--network=host", "image reference"),
             ("image", "python:3.14\n--privileged", "image reference"),
             ("image", "python:3.14,extra", "image reference"),
-            ("cpus", 0.0, "CPU limit"),
-            ("memory_mb", 64, "memory limit"),
-            ("pids_limit", 2, "process limit"),
-            ("command_argv", [], "command argv"),
-            ("command_argv", ["bad\x00arg"], "command argv"),
-            ("command_argv", ["python", "arg\nwith-newline"], "command argv"),
-            ("command_argv", ["--privileged"], "entrypoint"),
-            ("command_argv", ["-c", "id"], "entrypoint"),
-            ("command_argv", ["python 3"], "entrypoint"),
-            ("repository", Path("/repo,readonly=false"), "mount path"),
-            ("repository", Path("/repo=injected"), "mount path"),
-            ("repository", Path('/repo"quoted'), "mount path"),
-            ("repository", Path("/repo\nnewline"), "mount path"),
-            ("repository", Path("/repo\x00nul"), "mount path"),
-            ("repository", Path("/repo/../escape"), "mount path"),
-            ("repository", Path("-repo"), "mount path"),
-            ("evidence_directory", Path("/evidence,dst=/etc"), "mount path"),
-            ("evidence_directory", Path("/evidence=opt"), "mount path"),
-            ("evidence_directory", Path("/evidence\r\nbad"), "mount path"),
+            ("cpus", 0.0, r"^sandbox CPU limit must be from 0\.1 through 8$"),
+            ("cpus", 9.0, r"^sandbox CPU limit must be from 0\.1 through 8$"),
+            (
+                "memory_mb",
+                64,
+                r"^sandbox memory limit must be from 128 through 32768 MiB$",
+            ),
+            (
+                "memory_mb",
+                32769,
+                r"^sandbox memory limit must be from 128 through 32768 MiB$",
+            ),
+            (
+                "pids_limit",
+                2,
+                r"^sandbox process limit must be from 16 through 1024$",
+            ),
+            (
+                "pids_limit",
+                1025,
+                r"^sandbox process limit must be from 16 through 1024$",
+            ),
+            (
+                "command_argv",
+                [],
+                r"^sandbox command argv must contain non-empty strings without control characters$",
+            ),
+            (
+                "command_argv",
+                ["bad\x00arg"],
+                r"^sandbox command argv must contain non-empty strings without control characters$",
+            ),
+            (
+                "command_argv",
+                ["python", "arg\nwith-newline"],
+                r"^sandbox command argv must contain non-empty strings without control characters$",
+            ),
+            (
+                "command_argv",
+                ["--privileged"],
+                r"^sandbox command argv entrypoint must not start with '-' or contain whitespace$",
+            ),
+            (
+                "command_argv",
+                ["-c", "id"],
+                r"^sandbox command argv entrypoint must not start with '-' or contain whitespace$",
+            ),
+            (
+                "command_argv",
+                ["python 3"],
+                r"^sandbox command argv entrypoint must not start with '-' or contain whitespace$",
+            ),
+            (
+                "repository",
+                Path("/repo,readonly=false"),
+                r"^sandbox repository mount path must not contain ',', '=', '\"', '\.\.' traversal, leading '-', or control characters$",
+            ),
+            ("repository", Path("/repo=injected"), "sandbox repository mount path"),
+            ("repository", Path('/repo"quoted'), "sandbox repository mount path"),
+            ("repository", Path("/repo\nnewline"), "sandbox repository mount path"),
+            ("repository", Path("/repo\x00nul"), "sandbox repository mount path"),
+            ("repository", Path("/repo/../escape"), "sandbox repository mount path"),
+            ("repository", Path("-repo"), "sandbox repository mount path"),
+            (
+                "evidence_directory",
+                Path("/evidence,dst=/etc"),
+                r"^sandbox evidence_directory mount path must not contain ',', '=', '\"', '\.\.' traversal, leading '-', or control characters$",
+            ),
+            (
+                "evidence_directory",
+                Path("/evidence=opt"),
+                "sandbox evidence_directory mount path",
+            ),
+            (
+                "evidence_directory",
+                Path("/evidence\r\nbad"),
+                "sandbox evidence_directory mount path",
+            ),
         ):
             case = {**base, field: value}
             with (
@@ -77,6 +159,36 @@ class SandboxPolicyTests(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, message),
             ):
                 sandbox_command(**case)  # type: ignore[arg-type]
+
+    def test_command_accepts_exact_resource_boundaries_and_preserves_custom_junitxml(
+        self,
+    ) -> None:
+        base = {
+            "engine_path": "/usr/bin/docker",
+            "container_name": "sfmea-test",
+            "repository": Path("/repo"),
+            "evidence_directory": Path("/evidence"),
+            "image": "python:3.14",
+            "command_argv": ["pytest", "--junitxml=/evidence/custom.xml"],
+            "cpus": 0.1,
+            "memory_mb": 128,
+            "pids_limit": 16,
+        }
+        low = sandbox_command(**base)
+        self.assertIn("0.1", low)
+        self.assertIn("128m", low)
+        self.assertIn("16", low)
+        self.assertEqual(
+            low[low.index("--") + 1 :],
+            ["python:3.14", "--junitxml=/evidence/custom.xml"],
+        )
+
+        high = sandbox_command(
+            **{**base, "cpus": 8, "memory_mb": 32768, "pids_limit": 1024}
+        )
+        self.assertIn("8", high)
+        self.assertIn("32768m", high)
+        self.assertIn("1024", high)
 
     def test_validate_sandbox_image_enforces_digest_and_rejects_flags(self) -> None:
         pinned = "registry.example:5000/org/runner@sha256:" + "a" * 64
@@ -170,31 +282,136 @@ class SandboxPolicyTests(unittest.TestCase):
             self.assertEqual(run_argv[run_argv.index("--") + 1], pinned)
 
     def test_docker_and_podman_commands_enforce_policy_and_sandbox_marker(self) -> None:
-        common = {
-            "container_name": "sfmea-test",
-            "repository": Path("/repo"),
-            "evidence_directory": Path("/evidence"),
-            "image": "python:3.14",
-            "command_argv": ["python", "-m", "pytest"],
-            "cpus": 1.0,
-            "memory_mb": 512,
-            "pids_limit": 128,
-        }
-        docker = sandbox_command(engine_path="/usr/bin/docker", **common)
-        podman = sandbox_command(
-            engine_path="/usr/bin/podman",
-            **{**common, "command_argv": ["python", "check.py"]},
+        repo = Path("/repo")
+        evidence = Path("/evidence")
+        user = _sandbox_user()
+        docker = sandbox_command(
+            engine_path="/usr/bin/docker",
+            container_name="sfmea-test",
+            repository=repo,
+            evidence_directory=evidence,
+            image="python:3.14",
+            command_argv=["python", "-m", "pytest"],
+            cpus=1.0,
+            memory_mb=512,
+            pids_limit=128,
         )
-        self.assertIn("--pull", docker)
-        self.assertIn("never", docker)
-        self.assertIn("--pull=never", podman)
-        self.assertIn("no-new-privileges:true", docker)
-        self.assertIn("no-new-privileges", podman)
-        self.assertIn("PYSFMEA_APPROVED_SANDBOX=1", docker)
-        self.assertIn("--junitxml=/evidence/junit.xml", docker)
-        self.assertNotIn("--junitxml=/evidence/junit.xml", podman)
-        self.assertEqual(docker[docker.index("--") + 1], "python:3.14")
-        self.assertEqual(podman[podman.index("--") + 1], "python:3.14")
+        podman = sandbox_command(
+            engine_path="/usr/bin/PODMAN",
+            container_name="sfmea-test",
+            repository=repo,
+            evidence_directory=evidence,
+            image="python:3.14",
+            command_argv=["python", "check.py"],
+            cpus=1.0,
+            memory_mb=512,
+            pids_limit=128,
+        )
+        self.assertEqual(
+            docker,
+            [
+                "/usr/bin/docker",
+                "run",
+                "--pull",
+                "never",
+                "--name",
+                "sfmea-test",
+                "--rm",
+                "--network",
+                "none",
+                "--ipc",
+                "none",
+                "--read-only",
+                "--user",
+                user,
+                "--cpus",
+                "1.0",
+                "--memory",
+                "512m",
+                "--pids-limit",
+                "128",
+                "--cap-drop",
+                "ALL",
+                "--ulimit",
+                "nofile=1024:1024",
+                "--security-opt",
+                "no-new-privileges:true",
+                "--mount",
+                f"type=bind,src={repo},dst=/workspace,readonly",
+                "--mount",
+                f"type=bind,src={evidence},dst=/evidence",
+                "--tmpfs",
+                "/tmp:rw,noexec,nosuid,nodev,size=268435456",
+                "--env",
+                "HOME=/tmp",
+                "--env",
+                "PYTHONDONTWRITEBYTECODE=1",
+                "--env",
+                "PYTHONUNBUFFERED=1",
+                "--env",
+                "PYSFMEA_APPROVED_SANDBOX=1",
+                "--workdir",
+                "/workspace",
+                "--entrypoint",
+                "python",
+                "--",
+                "python:3.14",
+                "-m",
+                "pytest",
+                "--junitxml=/evidence/junit.xml",
+            ],
+        )
+        self.assertEqual(
+            podman,
+            [
+                "/usr/bin/PODMAN",
+                "run",
+                "--pull=never",
+                "--name",
+                "sfmea-test",
+                "--rm",
+                "--network",
+                "none",
+                "--ipc",
+                "none",
+                "--read-only",
+                "--user",
+                user,
+                "--cpus",
+                "1.0",
+                "--memory",
+                "512m",
+                "--pids-limit",
+                "128",
+                "--cap-drop",
+                "ALL",
+                "--ulimit",
+                "nofile=1024:1024",
+                "--security-opt",
+                "no-new-privileges",
+                "--mount",
+                f"type=bind,src={repo},dst=/workspace,readonly",
+                "--mount",
+                f"type=bind,src={evidence},dst=/evidence",
+                "--tmpfs",
+                "/tmp:rw,noexec,nosuid,nodev,size=268435456",
+                "--env",
+                "HOME=/tmp",
+                "--env",
+                "PYTHONDONTWRITEBYTECODE=1",
+                "--env",
+                "PYTHONUNBUFFERED=1",
+                "--env",
+                "PYSFMEA_APPROVED_SANDBOX=1",
+                "--workdir",
+                "/workspace",
+                "--entrypoint",
+                "python",
+                "--",
+                "python:3.14",
+                "check.py",
+            ],
+        )
 
 
 if __name__ == "__main__":
